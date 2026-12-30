@@ -1,0 +1,29 @@
+@import "tailwindcss";
+
+:root {
+  --background: #f4efe6;
+  --foreground: #221e1a;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+}
+
+.font-editorial {
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+/* Warm stone-linen scrollbars */
+.stone-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.stone-scroll::-webkit-scrollbar-track {
+  background: rgba(34, 30, 26, 0.05);
+}
+.stone-scroll::-webkit-scrollbar-thumb {
+  background: rgba(124, 98, 61, 0.35);
+  border-radius: 9999px;
+}

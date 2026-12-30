@@ -8,6 +8,56 @@ export interface StoneTexturePair {
 const stoneTextureCache = new Map<string, StoneTexturePair>();
 let woodTexturePair: StoneTexturePair | null = null;
 let particleSpriteTex: THREE.CanvasTexture | null = null;
+let activeTextureCacheUsers = 0;
+
+export function retainStoneTextureCache(): void {
+  activeTextureCacheUsers += 1;
+}
+
+export function pruneUnusedStoneTextures(
+  activePairs: ReadonlySet<StoneTexturePair>,
+  maxCached = 18,
+): void {
+  if (stoneTextureCache.size <= maxCached) {
+    return;
+  }
+
+  for (const [key, pair] of stoneTextureCache.entries()) {
+    if (stoneTextureCache.size <= maxCached) {
+      break;
+    }
+    if (activePairs.has(pair)) {
+      continue;
+    }
+    pair.map.dispose();
+    pair.normalMap.dispose();
+    stoneTextureCache.delete(key);
+  }
+}
+
+export function releaseStoneTextureCache(): void {
+  activeTextureCacheUsers = Math.max(0, activeTextureCacheUsers - 1);
+  if (activeTextureCacheUsers > 0) {
+    return;
+  }
+
+  for (const pair of stoneTextureCache.values()) {
+    pair.map.dispose();
+    pair.normalMap.dispose();
+  }
+  stoneTextureCache.clear();
+
+  if (woodTexturePair) {
+    woodTexturePair.map.dispose();
+    woodTexturePair.normalMap.dispose();
+    woodTexturePair = null;
+  }
+
+  if (particleSpriteTex) {
+    particleSpriteTex.dispose();
+    particleSpriteTex = null;
+  }
+}
 
 /**
  * Generates a tangent-space normal map from an RGBA ImageData luminance buffer
@@ -47,7 +97,7 @@ function buildSobelNormalDataTexture(
       const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
 
       const nx = -dx;
-      const ny = -dy;
+      const ny = dy;
       const nz = 1.0;
       const len = Math.hypot(nx, ny, nz) || 1;
 
@@ -65,6 +115,9 @@ function buildSobelNormalDataTexture(
     height,
     THREE.RGBAFormat,
   );
+  normalTex.colorSpace = THREE.NoColorSpace;
+  // Match CanvasTexture's flipY = true so diffuse and normal maps share identical UV orientation
+  normalTex.flipY = true;
   normalTex.wrapS = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   normalTex.wrapT = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   normalTex.needsUpdate = true;
@@ -85,74 +138,82 @@ export function getOrCreateStoneTextures(
     normalStrength: number;
     repeatX: number;
     repeatY: number;
+    anisotropy?: number;
   },
 ): StoneTexturePair {
-  const key = `${url}|bm=${Boolean(options.bookmatch)}|ft=${Boolean(options.floorTiles)}|rx=${options.repeatX}|ry=${options.repeatY}`;
+  const key = `${url}|bm=${Boolean(options.bookmatch)}|ft=${Boolean(options.floorTiles)}|ns=${options.normalStrength}|rx=${options.repeatX}|ry=${options.repeatY}`;
   const cached = stoneTextureCache.get(key);
   if (cached) {
     return cached;
   }
 
-  const size = 512;
+  // Bookmatched slabs place two 1:1 mirrored panels side-by-side (2:1 canvas)
+  // so diagonal veins meet continuously across the center seam without squishing.
+  const slabHeight = 512;
+  const width = options.bookmatch ? slabHeight * 2 : slabHeight;
+  const height = slabHeight;
   const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
+  canvas.width = width;
+  canvas.height = height;
   const ctx = canvas.getContext("2d");
   if (!ctx) {
     throw new Error("Unable to allocate 2D canvas for Three.js stone texture.");
   }
 
   if (options.bookmatch) {
-    // Left half normal, right half mirrored for symmetrical architectural bookmatch
-    const half = size / 2;
-    ctx.drawImage(img, 0, 0, half, size);
+    const half = width / 2;
+    ctx.drawImage(img, 0, 0, half, height);
     ctx.save();
-    ctx.translate(size, 0);
+    ctx.translate(width, 0);
     ctx.scale(-1, 1);
-    ctx.drawImage(img, 0, 0, half, size);
+    ctx.drawImage(img, 0, 0, half, height);
     ctx.restore();
   } else {
-    ctx.drawImage(img, 0, 0, size, size);
+    ctx.drawImage(img, 0, 0, width, height);
   }
 
   if (options.floorTiles) {
-    // Subtle 2x2 large-format architectural tile seams & tonal micro-variation
-    const tile = size / 2;
-    ctx.fillStyle = "rgba(0, 0, 0, 0.035)";
-    ctx.fillRect(0, tile, tile, tile);
-    ctx.fillStyle = "rgba(255, 255, 255, 0.03)";
-    ctx.fillRect(tile, 0, tile, tile);
+    // Whisper-subtle 2x2 architectural slab joints without artificial dark grid lines
+    const tileX = width / 2;
+    const tileY = height / 2;
+    ctx.fillStyle = "rgba(0, 0, 0, 0.014)";
+    ctx.fillRect(0, tileY, tileX, tileY);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.014)";
+    ctx.fillRect(tileX, 0, tileX, tileY);
 
-    ctx.strokeStyle = "rgba(45, 40, 35, 0.34)";
-    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = "rgba(55, 50, 44, 0.14)";
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(tile, 0);
-    ctx.lineTo(tile, size);
-    ctx.moveTo(0, tile);
-    ctx.lineTo(size, tile);
+    ctx.moveTo(tileX, 0);
+    ctx.lineTo(tileX, height);
+    ctx.moveTo(0, tileY);
+    ctx.lineTo(width, tileY);
     ctx.stroke();
 
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
-    ctx.lineWidth = 1;
-    ctx.strokeRect(1, 1, size - 2, size - 2);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+    ctx.lineWidth = 0.8;
+    ctx.strokeRect(0.5, 0.5, width - 1, height - 1);
   }
 
-  const imgData = ctx.getImageData(0, 0, size, size);
+  const anisotropy = Math.max(1, options.anisotropy ?? 4);
+  const shouldRepeat = options.repeatX !== 1 || options.repeatY !== 1;
+  const imgData = ctx.getImageData(0, 0, width, height);
   const normalMap = buildSobelNormalDataTexture(
     imgData.data,
-    size,
-    size,
+    width,
+    height,
     options.normalStrength,
-    true,
+    shouldRepeat,
   );
   normalMap.repeat.set(options.repeatX, options.repeatY);
+  normalMap.anisotropy = anisotropy;
 
   const map = new THREE.CanvasTexture(canvas);
   map.colorSpace = THREE.SRGBColorSpace;
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.RepeatWrapping;
+  map.wrapS = shouldRepeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+  map.wrapT = shouldRepeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   map.repeat.set(options.repeatX, options.repeatY);
-  map.anisotropy = 8;
+  map.anisotropy = anisotropy;
   map.needsUpdate = true;
 
   const pair = { map, normalMap };

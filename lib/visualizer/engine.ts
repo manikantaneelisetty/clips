@@ -14,9 +14,17 @@ import {
 import {
   getOrCreateStoneTextures,
   getParticleSpriteTexture,
+  pruneUnusedStoneTextures,
+  releaseStoneTextureCache,
+  retainStoneTextureCache,
   StoneTexturePair,
 } from "./threeMaterials";
-import { buildThreeRoom, BuiltThreeRoom } from "./threeRooms";
+import {
+  buildThreeRoom,
+  BuiltThreeRoom,
+  FLOOR_PLANE_DEPTH,
+  FLOOR_PLANE_WIDTH,
+} from "./threeRooms";
 import { VisualizerSelection } from "./urlState";
 
 export interface WebGLFeatureFlags {
@@ -64,6 +72,7 @@ interface AppliedSurfaceData {
 }
 
 const PARTICLE_COUNT = 110;
+const FLOOR_TILE_PAIR_METERS = 2.4; // 2x2 tiles per canvas -> 1.2m x 1.2m square slabs
 const SURFACE_IDS: readonly SurfaceId[] = ["banko", "duvar", "zemin"];
 
 /**
@@ -75,6 +84,7 @@ const SURFACE_IDS: readonly SurfaceId[] = ["banko", "duvar", "zemin"];
 export class VisualizerEngine {
   private readonly canvas: HTMLCanvasElement;
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly maxAnisotropy: number;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly controls: OrbitControls;
@@ -130,6 +140,11 @@ export class VisualizerEngine {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
+    this.maxAnisotropy = Math.max(
+      1,
+      this.renderer.capabilities.getMaxAnisotropy(),
+    );
+    retainStoneTextureCache();
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x1b1714);
@@ -236,10 +251,21 @@ export class VisualizerEngine {
 
     assetCache.prefetchRoomCategory(roomSpec.id);
 
+    const previous = this.appliedSurfaces;
+    const needBanko = previous.banko?.stone.id !== bankoStone.id;
+    const needDuvar = previous.duvar?.stone.id !== duvarStone.id;
+    const needZemin = previous.zemin?.stone.id !== zeminStone.id;
+
     const [bankoImg, duvarImg, zeminImg] = await Promise.all([
-      assetCache.loadImage(bankoStone.textureUrl),
-      assetCache.loadImage(duvarStone.textureUrl),
-      assetCache.loadImage(zeminStone.textureUrl),
+      needBanko
+        ? assetCache.loadImage(bankoStone.textureUrl)
+        : Promise.resolve(null),
+      needDuvar
+        ? assetCache.loadImage(duvarStone.textureUrl)
+        : Promise.resolve(null),
+      needZemin
+        ? assetCache.loadImage(zeminStone.textureUrl)
+        : Promise.resolve(null),
     ]);
 
     if (this.disposed || seq !== this.renderSequence) {
@@ -249,34 +275,67 @@ export class VisualizerEngine {
     this.ensureRoomMounted(roomSpec.id);
 
     this.appliedSurfaces = {
-      banko: {
-        stone: bankoStone,
-        textures: getOrCreateStoneTextures(bankoStone.textureUrl, bankoImg, {
-          bookmatch: true,
-          normalStrength: bankoStone.normalStrength,
-          repeatX: 1.5,
-          repeatY: 1,
-        }),
-      },
-      duvar: {
-        stone: duvarStone,
-        textures: getOrCreateStoneTextures(duvarStone.textureUrl, duvarImg, {
-          bookmatch: true,
-          normalStrength: duvarStone.normalStrength,
-          repeatX: 1.5,
-          repeatY: 1.25,
-        }),
-      },
-      zemin: {
-        stone: zeminStone,
-        textures: getOrCreateStoneTextures(zeminStone.textureUrl, zeminImg, {
-          floorTiles: true,
-          normalStrength: zeminStone.normalStrength,
-          repeatX: 5.5,
-          repeatY: 5.0,
-        }),
-      },
+      banko:
+        !needBanko && previous.banko
+          ? previous.banko
+          : {
+              stone: bankoStone,
+              textures: getOrCreateStoneTextures(
+                bankoStone.textureUrl,
+                bankoImg as HTMLImageElement,
+                {
+                  bookmatch: true,
+                  normalStrength: bankoStone.normalStrength,
+                  repeatX: 1,
+                  repeatY: 1,
+                  anisotropy: this.maxAnisotropy,
+                },
+              ),
+            },
+      duvar:
+        !needDuvar && previous.duvar
+          ? previous.duvar
+          : {
+              stone: duvarStone,
+              textures: getOrCreateStoneTextures(
+                duvarStone.textureUrl,
+                duvarImg as HTMLImageElement,
+                {
+                  bookmatch: true,
+                  normalStrength: duvarStone.normalStrength,
+                  repeatX: 1,
+                  repeatY: 1,
+                  anisotropy: this.maxAnisotropy,
+                },
+              ),
+            },
+      zemin:
+        !needZemin && previous.zemin
+          ? previous.zemin
+          : {
+              stone: zeminStone,
+              textures: getOrCreateStoneTextures(
+                zeminStone.textureUrl,
+                zeminImg as HTMLImageElement,
+                {
+                  floorTiles: true,
+                  normalStrength: zeminStone.normalStrength,
+                  repeatX: FLOOR_PLANE_WIDTH / FLOOR_TILE_PAIR_METERS,
+                  repeatY: FLOOR_PLANE_DEPTH / FLOOR_TILE_PAIR_METERS,
+                  anisotropy: this.maxAnisotropy,
+                },
+              ),
+            },
     };
+
+    const inUsePairs = new Set<StoneTexturePair>();
+    for (const id of SURFACE_IDS) {
+      const entry = this.appliedSurfaces[id];
+      if (entry) {
+        inUsePairs.add(entry.textures);
+      }
+    }
+    pruneUnusedStoneTextures(inUsePairs);
 
     this.applyMaterialsState(false);
     this.syncFeatureFlagsToScene();
@@ -313,9 +372,20 @@ export class VisualizerEngine {
 
     for (const room of this.roomCache.values()) {
       room.floorReflector.dispose();
+      const surfaceMatSet = new Set<THREE.Material>(
+        SURFACE_IDS.map((id) => room.surfaceMaterials[id]),
+      );
       room.root.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.geometry.dispose();
+          const mats = Array.isArray(obj.material)
+            ? obj.material
+            : [obj.material];
+          for (const mat of mats) {
+            if (!surfaceMatSet.has(mat)) {
+              mat.dispose();
+            }
+          }
         }
       });
       for (const id of SURFACE_IDS) {
@@ -323,6 +393,8 @@ export class VisualizerEngine {
       }
     }
     this.roomCache.clear();
+    this.appliedSurfaces = {};
+    releaseStoneTextureCache();
     this.renderer.dispose();
   }
 

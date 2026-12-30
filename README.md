@@ -1,16 +1,20 @@
 # Natural Stone Visualizer
 
-An interactive Next.js, TypeScript, Tailwind CSS, and HTML5 Canvas prototype for previewing natural stone slabs across architectural interior scenes (`Reception Lobby`, `Architectural Kitchen`, `Spa Bathroom`).
+An interactive Next.js, TypeScript, Tailwind CSS, and **Three.js (WebGL2)** 3D studio for previewing natural stone slabs across architectural interior rooms (`Kitchen`, `Hotel lobby`, `Bathroom`).
 
 ---
 
 ## Key Features
 
-- **HTML5 Canvas Compositing (`lib/visualizer/engine.ts`)**: Composites base room geometry (`oda.webp`), clipped surface stone textures (`taslar/[stone_id].webp`) with fixture cutouts and directional shading, translucent onyx glow, and an illumination/backlighting overlay (`isik.webp`).
-- **URL State Synchronization (`lib/visualizer/urlState.ts`)**: Deep-links active room and surface selections via `?oda=`, `?banko=`, and `?duvar=` search parameters (with `popstate` support).
-- **Room-Category Pre-fetching (`lib/visualizer/assetCache.ts`)**: Pre-fetches compatible `.webp` stone textures for the active room during browser idle slices (`requestIdleCallback` with `setTimeout` fallback) to avoid visual pop-in when switching slabs.
-- **Double-Buffered Comparison Mode (`components/StoneVisualizer.tsx`)**: Maintains separate offscreen base and composited buffers so dragging or toggling the split-screen compare view never re-composites stone textures.
-- **Decoupled Accessibility (`aria-label`)**: Computes the `<canvas>` `aria-label` declaratively from React/URL state outside the canvas render loop.
+- **Three.js 3D Architectural Rooms (`lib/visualizer/threeRooms.ts`, `lib/visualizer/engine.ts`)**:
+  - Builds interactive 3D rooms (`mutfak`, `lobi`, `banyo`) using procedural Three.js geometry, walnut cabinetry/paneling, black-mullion glass windows, 3D olive trees, warm LED coves, `PCFSoftShadowMap` directional sunlight, `RoomEnvironment` PMREM reflections, floating dust `THREE.Points` particles, volumetric light cones, and `ACESFilmicToneMapping`.
+  - Uses a live Three.js `Reflector` underneath a semi-transparent `MeshPhysicalMaterial` floor (`zemin`) so the selected floor stone renders with real-time planar reflections and soft shadows.
+- **Direct 3D Raycast Surface Selection (`THREE.Raycaster`)**: Clicking directly on the island/desk/vanity (`banko`), feature wall/backsplash (`duvar`), or floor (`zemin`) inside the 3D viewport triggers a subtle click blink and targets that surface for stone customization, with constrained `OrbitControls` drag-to-orbit.
+- **Bookmatched & Tiled `.webp` Textures + Sobel Normal Maps (`lib/visualizer/threeMaterials.ts`)**: Converts pre-fetched `.webp` stone textures into Three.js `CanvasTexture` diffuse maps (bookmatched on `banko`/`duvar`, tiled with subtle grout seams on `zemin`) and tangent-space Sobel `DataTexture` normal maps.
+- **URL State Synchronization (`lib/visualizer/urlState.ts`)**: Deep-links room and surface selections via `?oda=`, `?banko=`, `?duvar=`, and `?zemin=` search parameters.
+- **Room-Category Pre-fetching (`lib/visualizer/assetCache.ts`)**: Pre-fetches `.webp` stone textures for the active room during browser idle slices (`requestIdleCallback` with `setTimeout` fallback).
+- **Before / After & Compare Modes (`components/StoneVisualizer.tsx`)**: Supports both a **Before / after (press and hold)** overlay and a scissor-rendered **Compare** split slider, plus stone search and color-group filtering.
+- **Decoupled Accessibility (`aria-label`)**: Computes the `<canvas>` `aria-label` declaratively from React/URL state outside the Three.js `requestAnimationFrame` loop.
 
 ---
 
@@ -18,21 +22,23 @@ An interactive Next.js, TypeScript, Tailwind CSS, and HTML5 Canvas prototype for
 
 ```text
 app/
-  globals.css                # Tailwind CSS v4 setup & custom scrollbar styles
+  globals.css                # Tailwind CSS v4 setup & warm linen theme styles
   layout.tsx                 # Root layout & metadata
   page.tsx                   # Entry page rendering <StoneVisualizer />
 components/
-  StoneVisualizer.tsx        # Studio UI, URL sync, compare slider, diagnostics
+  StoneVisualizer.tsx        # Warm-cream editorial UI, URL sync, filters, 3D diagnostics
 lib/visualizer/
   assetCache.ts              # Image cache & room-scoped WebP pre-fetcher
-  catalog.ts                 # Room specs, surface polygons/cutouts, stone catalog
-  engine.ts                  # Offscreen double-buffered Canvas 2D compositor
+  catalog.ts                 # Room specs, surface metadata, 12-stone catalog & color groups
+  engine.ts                  # Three.js WebGLRenderer, OrbitControls, Raycaster & render loop
+  threeMaterials.ts          # Bookmatched/tiled CanvasTexture & Sobel DataTexture normal maps
+  threeRooms.ts              # Procedural 3D room meshes, Reflector floor & lighting setup
   urlState.ts                # URLSearchParams parsing, serialization & aria-label
 public/tasarla/
-  lobi/oda.webp, isik.webp   # Reception Lobby base scene & lighting overlay
-  mutfak/oda.webp, isik.webp # Architectural Kitchen base scene & lighting overlay
-  banyo/oda.webp, isik.webp  # Spa Bathroom base scene & lighting overlay
-  taslar/*.webp              # 8 natural stone textures (768x768 WebP)
+  lobi/oda.webp, isik.webp   # Hotel lobby thumbnail & illumination assets
+  mutfak/oda.webp, isik.webp # Kitchen thumbnail & illumination assets
+  banyo/oda.webp, isik.webp  # Bathroom thumbnail & illumination assets
+  taslar/*.webp              # 12 natural stone textures (1024x1024 WebP)
 ```
 
 ---
@@ -44,9 +50,9 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:3000` (or test a deep link such as `http://localhost:3000/?oda=banyo&banko=onyx-honey&duvar=verde-alpi`).
+Open `http://localhost:3000` (or test a deep link such as `http://localhost:3000/?oda=mutfak&banko=ancient-wood&duvar=ancient-wood&zemin=arabescato-corchia`).
 
-Production build & lint:
+Production lint, webpack build (`"build": "next build --webpack"`), and server start:
 
 ```bash
 npm run lint
@@ -56,45 +62,161 @@ npm run start
 
 ---
 
-## Image Formats: What We Used vs. What Is Best
+## Three.js Model Loading & Texture Application (and Console Diagnostics)
 
-### 1. Which Image Format We Used
-All visual layers in this prototype use **WebP (`.webp`)**:
-- **Scene Base (`/tasarla/[room]/oda.webp`)**: `1280x720` opaque WebP images (~5.8 KB – 12.8 KB in this prototype) providing the architectural geometry and fixtures.
-- **Effect / Illumination Layer (`/tasarla/[room]/isik.webp`)**: `1280x720` **RGBA WebP with alpha transparency** (~18.4 KB – 32.3 KB) composited via `screen` blending for backlighting and ambient light pools.
-- **Stone Texture Maps (`/tasarla/taslar/[stone_id].webp`)**: `768x768` WebP slab textures (~16.5 KB – 31.5 KB each) tiled and clipped onto surface regions.
+### Does This Project Load a `.glb` File?
+**No.** This project does **not** use `GLTFLoader` or external `.glb`/`.gltf` files. Instead, all three architectural rooms (`mutfak`, `lobi`, `banyo`) are built procedurally in Three.js by `buildThreeRoom(roomId)` in `lib/visualizer/threeRooms.ts`, and stone textures are loaded as `.webp` images and applied directly to each surface's `THREE.MeshPhysicalMaterial`.
 
-### 2. Which Image Format Is Best for This Workflow?
-For an interactive 2D Canvas stone visualizer:
+### 1. How Room Geometry & Surfaces Are Constructed (`lib/visualizer/threeRooms.ts`)
+Each interactive mesh is registered with `userData.surfaceId` (`"banko" | "duvar" | "zemin"`) and bound to a dedicated `THREE.MeshPhysicalMaterial`:
 
-| Format | Alpha Support | File Size | Browser Decode Speed | Verdict |
-| :--- | :--- | :--- | :--- | :--- |
-| **WebP** | Yes (lossy + lossless alpha) | Small (25–35% smaller than PNG/JPEG) | Very fast across all modern browsers | **Best overall default** for Canvas compositing |
-| **AVIF** | Yes | Smallest (often 20–40% smaller than WebP) | Slower CPU decode on large textures | **Best for static CDN bandwidth savings** if you use a WebP fallback and decode off-thread |
-| **PNG** | Yes (lossless) | Very large (3–10x larger than WebP) | Fast | Too heavy for multi-stone pre-fetching |
-| **JPEG** | **No** | Small | Fast | Cannot carry alpha for `isik` lighting/mask overlays |
+```ts
+// Floor Reflector + Stone Floor Mesh (y = 0)
+const floorReflector = new Reflector(new THREE.PlaneGeometry(18, 16), {
+  clipBias: 0.003,
+  textureWidth: 1024,
+  textureHeight: 1024,
+  color: 0x999590,
+});
+floorReflector.rotation.x = -Math.PI / 2;
+floorReflector.position.set(0, 0, -1.5);
+root.add(floorReflector);
 
-**Recommendation:**
-- **Keep `.webp` as the primary runtime format** (ideally lossy quality `82–90` for `oda.webp` and `taslar/*.webp`, and lossless or high-quality alpha WebP for `isik.webp` and any alpha masks). It supports transparency in one unified format, decodes quickly into `HTMLImageElement` / `ImageBitmap`, and keeps room-category pre-fetching lightweight.
-- Optionally serve **`.avif` first with `.webp` fallback** if you move to photographic 2K/4K studio renders and want minimum network transfer, though WebP usually feels snappier during rapid stone swaps because of faster decode times.
+const floorMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(18, 16),
+  surfaceMaterials.zemin,
+);
+floorMesh.rotation.x = -Math.PI / 2;
+floorMesh.position.set(0, 0.004, -1.5);
+floorMesh.receiveShadow = true;
+registerSurfaceMesh(surfaceMeshes, "zemin", floorMesh);
+root.add(floorMesh);
+```
+
+### 2. How `.webp` Stone Textures & Normal Maps Are Built (`lib/visualizer/threeMaterials.ts`)
+Preloaded `HTMLImageElement`s from `assetCache.loadImage(...)` are drawn onto an offscreen canvas (`1024x512` with two 1:1 mirrored panels for bookmatched slabs, or `512x512` tiled with grout seams for floors), converted into a Sobel tangent-space `DataTexture` normal map (`THREE.NoColorSpace`), and wrapped into a `THREE.CanvasTexture`:
+
+```ts
+const shouldRepeat = options.repeatX !== 1 || options.repeatY !== 1;
+const imgData = ctx.getImageData(0, 0, width, height);
+const normalMap = buildSobelNormalDataTexture(
+  imgData.data,
+  width,
+  height,
+  options.normalStrength,
+  shouldRepeat,
+);
+normalMap.repeat.set(options.repeatX, options.repeatY);
+
+const map = new THREE.CanvasTexture(canvas);
+map.colorSpace = THREE.SRGBColorSpace;
+map.wrapS = shouldRepeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+map.wrapT = shouldRepeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+map.repeat.set(options.repeatX, options.repeatY);
+map.anisotropy = 8;
+map.needsUpdate = true;
+```
+
+### 3. How Textures Are Applied to Surfaces (`lib/visualizer/engine.ts`)
+When a room or stone selection changes, `VisualizerEngine.render()` fetches the three `.webp` textures via `assetCache.loadImage(...)`, creates/fetches their cached Three.js texture pairs, and updates each surface's `MeshPhysicalMaterial` inside `applyMaterialsState()`:
+
+```ts
+// From VisualizerEngine.render()
+const [bankoImg, duvarImg, zeminImg] = await Promise.all([
+  assetCache.loadImage(bankoStone.textureUrl),
+  assetCache.loadImage(duvarStone.textureUrl),
+  assetCache.loadImage(zeminStone.textureUrl),
+]);
+
+this.ensureRoomMounted(roomSpec.id);
+
+this.appliedSurfaces = {
+  banko: {
+    stone: bankoStone,
+    textures: getOrCreateStoneTextures(bankoStone.textureUrl, bankoImg, {
+      bookmatch: true,
+      normalStrength: bankoStone.normalStrength,
+      repeatX: 1,
+      repeatY: 1,
+    }),
+  },
+  duvar: {
+    stone: duvarStone,
+    textures: getOrCreateStoneTextures(duvarStone.textureUrl, duvarImg, {
+      bookmatch: true,
+      normalStrength: duvarStone.normalStrength,
+      repeatX: 1,
+      repeatY: 1,
+    }),
+  },
+  zemin: {
+    stone: zeminStone,
+    textures: getOrCreateStoneTextures(zeminStone.textureUrl, zeminImg, {
+      floorTiles: true,
+      normalStrength: zeminStone.normalStrength,
+      repeatX: FLOOR_PLANE_WIDTH / FLOOR_TILE_PAIR_METERS,
+      repeatY: FLOOR_PLANE_DEPTH / FLOOR_TILE_PAIR_METERS,
+    }),
+  },
+};
+```
+
+```ts
+// From VisualizerEngine.applyMaterialsState()
+const { stone, textures } = applied;
+mat.map = textures.map;
+mat.normalMap = this.features.normalMaps ? textures.normalMap : null;
+mat.normalScale.set(
+  stone.normalStrength * 0.35,
+  stone.normalStrength * 0.35,
+);
+mat.color.setHex(stone.translucent ? 0xfff0d4 : 0xffffff);
+mat.roughness = stone.roughness;
+mat.clearcoat = stone.roughness < 0.25 ? 0.72 : 0.14;
+mat.clearcoatRoughness = stone.roughness;
+mat.envMapIntensity = this.features.environmentMap ? 1.15 : 0.15;
+
+if (surfaceId === "zemin") {
+  const floorOpacity = showPlanar
+    ? Math.min(0.92, Math.max(0.76, 0.76 + stone.roughness * 0.42))
+    : 1.0;
+  mat.transparent = showPlanar;
+  mat.opacity = floorOpacity;
+} else {
+  mat.transparent = false;
+  mat.opacity = 1;
+}
+mat.needsUpdate = true;
+```
+
+### Browser Console Error Status
+- Verified on the local production server (`http://localhost:3000`) built with `next build --webpack` across `Kitchen` (`mutfak`), `Hotel lobby` (`lobi`), and `Bathroom` (`banyo`): **0 browser console errors**, **0 WebGL/Three.js shader errors**, and **0 failed network requests**.
+- **If you later integrate external `.glb` files via `GLTFLoader` and see browser console errors**, capture:
+  1. The exact DevTools **Console** error stack (e.g., `404` on `.glb`/Draco decoder paths, `THREE.GLTFLoader` parse errors, or WebGL context loss),
+  2. The **Network** status of the `.glb` and `/tasarla/taslar/*.webp` requests, and
+  3. Your `loader.load(...)` traversal callback (ensuring `mesh.isMesh`, `material.map.colorSpace = THREE.SRGBColorSpace`, `material.needsUpdate = true`, and valid UV coordinates on the `.glb` meshes).
 
 ---
 
-## 2D Canvas Compositing vs. an Actual 3D Model (WebGL / Three.js / glTF)
+## Image Formats: What We Used vs. What Is Best
 
-Whether a real-time 3D model is "best" depends on your product goals:
+### 1. Which Image Format We Used
+All static image assets use **WebP (`.webp`)**:
+- **Room Thumbnails (`/tasarla/[room]/oda.webp`)** & **Effect Layers (`/tasarla/[room]/isik.webp`)**: `1280x720` WebP assets.
+- **Stone Texture Maps (`/tasarla/taslar/[stone_id].webp`)**: `1024x1024` WebP slab textures applied as Three.js diffuse + generated Sobel normal maps.
 
-### When 2D HTML5 Canvas + Pre-Rendered WebP Layers Is Better (Current Approach)
-- **Instant Load & Universal Compatibility:** Requires only a few small `.webp` files (~100–300 KB total per scene) instead of multi-megabyte 3D meshes, HDRI environment maps, and normal/roughness PBR texture sets.
-- **Photorealistic Architectural Lighting Out of the Box:** Pre-rendered studio scenes (from Blender, V-Ray, Corona, or photography) already have realistic global illumination, reflections, shadows, and ambient occlusion baked into `oda.webp` and `isik.webp`—matching that quality in real-time WebGL on mobile phones is difficult.
-- **Zero GPU Battery Drain & High Accessibility:** Runs smoothly on low-end mobile devices and embedded webviews, and pairs cleanly with standard DOM UI and `aria-label` state.
-- **Best for:** Landing pages, fast marketing configurators, fixed-camera interior presets (`lobi`, `mutfak`, `banyo`), and quick stone-slab comparisons.
+### 2. Which Image Format Is Best for This Workflow?
 
-### When an Actual 3D Model (Three.js / React Three Fiber + `.glb`/`.gltf`) Is Better
-- **Free Camera Orbit & Zoom:** Customers need to rotate around a kitchen island, inspect edge profiles (beveled, mitered, waterfall), or zoom closely into bookmatched veining across corners.
-- **Dynamic Lighting & Real-Time Reflections:** Users want to change time of day, toggle warm/cool LED temperatures, or switch between **Polished** (glossy mirror reflections) vs. **Honed/Matte** finishes dynamically using PBR roughness/normal/specular maps.
-- **Custom Dimensions / CAD Layouts:** Users are configuring room dimensions, countertop shapes, or sink cutouts rather than previewing preset rooms.
+| Format | Alpha Support | File Size | Browser Decode Speed | Verdict |
+| :--- | :--- | :--- | :--- | :--- |
+| **WebP** | Yes (lossy + lossless alpha) | Small (25–35% smaller than PNG/JPEG) | Very fast across all modern browsers | **Best overall default** for Three.js / Canvas textures |
+| **AVIF** | Yes | Smallest (often 20–40% smaller than WebP) | Slower CPU decode on large textures | Good for CDN bandwidth savings with a WebP fallback |
+| **PNG** | Yes (lossless) | Very large (3–10x larger than WebP) | Fast | Too heavy for multi-stone pre-fetching |
+| **JPEG** | **No** | Small | Fast | No alpha channel for transparent overlays |
 
-### Practical Hybrid Recommendation
-- For a **landing-page stone showcase** like this workflow, **keep the 2D Canvas + WebP layer pipeline** (and optionally add **perspective-warped texture mapping** or dedicated **surface alpha masks** per room if angled camera views are introduced).
-- Only adopt **3D (`glTF` + PBR)** if clients specifically need **360° camera rotation, edge-profile inspection, or real-time finish/lighting controls**, or consider offering a 3D view strictly for an isolated slab/edge inspector while keeping fixed room scenes in fast 2D WebP.
+---
+
+## 2D Canvas Compositing vs. Real-Time Three.js 3D
+
+- **2D Canvas + Pre-Rendered WebP Layers**: Ideal when you want ultra-lightweight (~100–300 KB) marketing landing pages with pre-baked Blender/V-Ray/Corona photorealism and fixed camera angles.
+- **Three.js 3D (Current Architecture)**: Better when users need **camera orbit**, **real-time `Reflector` planar floor reflections**, **dynamic `PCFSoftShadowMap` shadows**, **Sobel normal-map light response**, and **material swaps across 3D geometry** (`banko`, `duvar`, `zemin`).

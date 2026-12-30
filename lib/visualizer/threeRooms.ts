@@ -3,6 +3,9 @@ import { Reflector } from "three/examples/jsm/objects/Reflector.js";
 import { RoomId, SurfaceId } from "./catalog";
 import { getWalnutWoodTextures } from "./threeMaterials";
 
+export const FLOOR_PLANE_WIDTH = 18;
+export const FLOOR_PLANE_DEPTH = 16;
+
 export interface BuiltThreeRoom {
   root: THREE.Group;
   surfaceMeshes: Record<SurfaceId, THREE.Mesh[]>;
@@ -251,18 +254,21 @@ export function buildThreeRoom(roomId: RoomId): BuiltThreeRoom {
   });
 
   // 1. Planar Floor Reflector + Stone Floor Mesh (y = 0)
-  const floorReflector = new Reflector(new THREE.PlaneGeometry(18, 16), {
-    clipBias: 0.003,
-    textureWidth: 1024,
-    textureHeight: 1024,
-    color: 0x999590,
-  });
+  const floorReflector = new Reflector(
+    new THREE.PlaneGeometry(FLOOR_PLANE_WIDTH, FLOOR_PLANE_DEPTH),
+    {
+      clipBias: 0.003,
+      textureWidth: 1024,
+      textureHeight: 1024,
+      color: 0x999590,
+    },
+  );
   floorReflector.rotation.x = -Math.PI / 2;
   floorReflector.position.set(0, 0, -1.5);
   root.add(floorReflector);
 
   const floorMesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(18, 16),
+    new THREE.PlaneGeometry(FLOOR_PLANE_WIDTH, FLOOR_PLANE_DEPTH),
     surfaceMaterials.zemin,
   );
   floorMesh.rotation.x = -Math.PI / 2;
